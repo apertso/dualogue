@@ -1,7 +1,8 @@
 import React, { useState, useRef, useEffect } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { ChevronDown, Send } from "lucide-react";
+import { ChevronDown, Send, Copy } from "lucide-react";
 import { invoke } from "@tauri-apps/api/core";
+import ReactMarkdown from "react-markdown";
 
 export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -9,6 +10,7 @@ export function App() {
   const [output, setOutput] = useState("");
   const [suggestion, setSuggestion] = useState("");
   const [isAcceptingSuggestion, setIsAcceptingSuggestion] = useState(false);
+  const [copySuccess, setCopySuccess] = useState(false);
 
   // Settings
   const [apiUrl, setApiUrl] = useState("");
@@ -102,7 +104,10 @@ export function App() {
           userText: input,
         },
       })) as string;
-      setOutput(result || "");
+
+      // Truncate newlines at the beginning and end of the response
+      const trimmedResult = result?.trim() || "";
+      setOutput(trimmedResult);
     } catch (e: any) {
       setOutput(`[error] ${e?.toString?.() || "unknown"}`);
     }
@@ -208,6 +213,27 @@ export function App() {
     acModel,
     acPrompt,
   ]);
+
+  const handleCopyToClipboard = async () => {
+    if (!output || output === "[sending...]" || output.startsWith("[error]"))
+      return;
+
+    try {
+      await navigator.clipboard.writeText(output);
+      setCopySuccess(true);
+      setTimeout(() => setCopySuccess(false), 2000);
+    } catch (err) {
+      // Fallback for older browsers
+      const textArea = document.createElement("textarea");
+      textArea.value = output;
+      document.body.appendChild(textArea);
+      textArea.select();
+      document.execCommand("copy");
+      document.body.removeChild(textArea);
+      setCopySuccess(true);
+      setTimeout(() => setCopySuccess(false), 2000);
+    }
+  };
 
   return (
     <div className="h-screen w-screen bg-white text-gray-900 antialiased flex flex-col overflow-hidden">
@@ -390,10 +416,36 @@ export function App() {
         {/* Right: output */}
         <div className="relative">
           <div className="h-full w-full p-5 overflow-auto">
-            <pre className="whitespace-pre-wrap text-base leading-6 text-gray-800">
-              {output || "The response will be here..."}
-            </pre>
+            {output &&
+            output !== "[sending...]" &&
+            !output.startsWith("[error]") ? (
+              <div className="prose prose-sm max-w-none text-base leading-6 text-gray-800">
+                <ReactMarkdown>{output}</ReactMarkdown>
+              </div>
+            ) : (
+              <pre className="whitespace-pre-wrap text-base leading-6 text-gray-800">
+                {output || "The response will be here..."}
+              </pre>
+            )}
           </div>
+
+          {/* Copy button in bottom-right corner */}
+          {output &&
+            output !== "[sending...]" &&
+            !output.startsWith("[error]") && (
+              <div className="pointer-events-none absolute bottom-4 right-4">
+                <button
+                  onClick={handleCopyToClipboard}
+                  className="pointer-events-auto inline-flex items-center gap-2 rounded-2xl border border-gray-300 bg-white px-4 py-2 shadow-sm hover:shadow-md transition-all duration-200"
+                  aria-label="Copy to clipboard"
+                >
+                  <Copy className="h-4 w-4" />
+                  <span className="text-sm">
+                    {copySuccess ? "Copied!" : "Copy"}
+                  </span>
+                </button>
+              </div>
+            )}
         </div>
       </div>
     </div>

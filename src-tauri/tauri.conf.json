@@ -13,6 +13,6 @@
     "windows": [{ "title": "Reflect Editor", "width": 1000, "height": 700 }]
   },
   "bundle": {
-    "icon": []
+    "icon": ["icons/icon.ico"]
   }
 }

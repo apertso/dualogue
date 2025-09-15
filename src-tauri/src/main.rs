@@ -4,6 +4,10 @@ use std::{env, fs, path::PathBuf};
 
 use serde::{Deserialize, Serialize};
 use serde_json::json;
+#[cfg(target_os = "windows")]
+use winreg::enums::*;
+#[cfg(target_os = "windows")]
+use winreg::RegKey;
 
 
 #[derive(Default, Serialize, Deserialize, Clone)]
@@ -60,6 +64,58 @@ fn save_settings_inner(s: &Settings) {
     }
 }
 
+#[cfg(target_os = "windows")]
+fn get_system_proxy() -> Option<ureq::Proxy> {
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    if let Ok(internet_settings) = hkcu.open_subkey("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings") {
+        // Check if proxy is enabled
+        let proxy_enable: u32 = internet_settings.get_value("ProxyEnable").unwrap_or(0);
+        if proxy_enable == 0 {
+            return None;
+        }
+
+        // Get proxy server string
+        if let Ok(proxy_server) = internet_settings.get_value::<String, _>("ProxyServer") {
+            // Parse proxy server string (format: "server:port" or "http=server:port;https=server:port")
+            if proxy_server.contains('=') {
+                // Multiple protocols format
+                let parts: Vec<&str> = proxy_server.split(';').collect();
+                for part in parts {
+                    if part.starts_with("https=") {
+                        let url_str = format!("http://{}", &part[6..]); // Convert to http:// for ureq
+                        if let Ok(url) = url::Url::parse(&url_str) {
+                            if let Ok(proxy) = ureq::Proxy::new(url) {
+                                return Some(proxy);
+                            }
+                        }
+                    } else if part.starts_with("http=") {
+                        let url_str = format!("http://{}", &part[5..]);
+                        if let Ok(url) = url::Url::parse(&url_str) {
+                            if let Ok(proxy) = ureq::Proxy::new(url) {
+                                return Some(proxy);
+                            }
+                        }
+                    }
+                }
+                None
+            } else {
+                // Single proxy for all protocols
+                let url_str = format!("http://{}", proxy_server);
+                url::Url::parse(&url_str).ok().and_then(|url| ureq::Proxy::new(url).ok())
+            }
+        } else {
+            None
+        }
+    } else {
+        None
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn get_system_proxy() -> Option<ureq::Proxy> {
+    None
+}
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct RequestPayload {
@@ -104,7 +160,13 @@ async fn process_text(payload: RequestPayload) -> Result<String, String> {
         });
         let payload_string = serde_json::to_string(&req_body).unwrap_or_default();
 
-        let resp = ureq::post(&payload.api_url)
+        let agent = if let Some(proxy) = get_system_proxy() {
+            ureq::AgentBuilder::new().proxy(proxy).build()
+        } else {
+            ureq::Agent::new()
+        };
+
+        let resp = agent.post(&payload.api_url)
             .set("Authorization", &format!("Bearer {}", payload.api_key))
             .set("Content-Type", "application/json")
             .set("HTTP-Referer", "http://localhost")
@@ -168,7 +230,13 @@ async fn suggest_text(payload: SuggRequest) -> Result<String, String> {
         });
         let payload_string = serde_json::to_string(&req_body).unwrap_or_default();
 
-        let resp = ureq::post(&payload.api_url)
+        let agent = if let Some(proxy) = get_system_proxy() {
+            ureq::AgentBuilder::new().proxy(proxy).build()
+        } else {
+            ureq::Agent::new()
+        };
+
+        let resp = agent.post(&payload.api_url)
             .set("Authorization", &format!("Bearer {}", payload.api_key))
             .set("Content-Type", "application/json")
             .set("HTTP-Referer", "http://localhost")
