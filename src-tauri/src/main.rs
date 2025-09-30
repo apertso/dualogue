@@ -32,7 +32,7 @@ struct Settings {
 
 fn settings_path() -> PathBuf {
     let mut dir = dirs_next::config_dir().unwrap_or_else(|| PathBuf::from("."));
-    dir.push("dialogue");
+    dir.push("dualogue");
     let _ = fs::create_dir_all(&dir);
     dir.push("settings.json");
     dir

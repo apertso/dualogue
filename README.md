@@ -1,8 +1,10 @@
-# Dialogue
+# Dualogue
 
 A lightweight, dual-pane AI text editor with multi-preset workflow management.
 
-Dialogue is a desktop application (Tauri + React) that streamlines AI-assisted text transformation. Write in the left pane, send to your LLM API of choice, and instantly see the processed result in the right pane with markdown rendering.
+![Dualogue Demo](promo.gif)
+
+Dualogue is a desktop application (Tauri + React) that streamlines AI-assisted text transformation. Write in the left pane, send to your LLM API of choice, and instantly see the processed result in the right pane with markdown rendering.
 
 ## Key Features
 
