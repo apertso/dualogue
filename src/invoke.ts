@@ -108,6 +108,31 @@ async function webInvoke<T = any>(
       return undefined as T;
     }
 
+    case "save_attached_files": {
+      const settings = localStorage.getItem("app_settings");
+      const parsed = settings
+        ? JSON.parse(settings)
+        : { preset_attached_files: [] };
+      const presetIndex = args?.preset_index || 0;
+      if (!parsed.preset_attached_files) parsed.preset_attached_files = [];
+      parsed.preset_attached_files[presetIndex] = args?.files || [];
+      localStorage.setItem("app_settings", JSON.stringify(parsed));
+      return undefined as T;
+    }
+
+    case "load_attached_files": {
+      const settings = localStorage.getItem("app_settings");
+      const parsed = settings
+        ? JSON.parse(settings)
+        : { preset_attached_files: [] };
+      const presetIndex = args?.preset_index || 0;
+      return (parsed.preset_attached_files?.[presetIndex] || []) as T;
+    }
+
+    case "read_file_content": {
+      throw new Error("File reading is not supported in web mode");
+    }
+
     case "process_text": {
       const { apiUrl, apiKey, model, prompt, userText } = args?.payload || {};
 

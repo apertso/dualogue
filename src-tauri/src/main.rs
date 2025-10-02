@@ -28,6 +28,8 @@ struct Settings {
     // Per-preset input/output storage
     preset_inputs: Vec<String>,
     preset_outputs: Vec<String>,
+    #[serde(default)]
+    preset_attached_files: Vec<Vec<String>>,
 }
 
 fn settings_path() -> PathBuf {
@@ -48,6 +50,7 @@ fn load_settings_inner() -> Settings {
                 cfg.presets.push(Preset::default());
                 cfg.preset_inputs.push(String::new());
                 cfg.preset_outputs.push(String::new());
+                cfg.preset_attached_files.push(Vec::new());
             }
             // Ensure current_preset is valid
             if cfg.current_preset >= cfg.presets.len() {
@@ -83,6 +86,7 @@ fn load_settings_inner() -> Settings {
                 current_preset: 0,
                 preset_inputs: vec![String::new(); 10],
                 preset_outputs: vec![String::new(); 10],
+                preset_attached_files: vec![Vec::new(); 10],
             };
         }
     }
@@ -106,6 +110,7 @@ fn load_settings_inner() -> Settings {
         current_preset: 0,
         preset_inputs: vec![String::new(); 10],
         preset_outputs: vec![String::new(); 10],
+        preset_attached_files: vec![Vec::new(); 10],
     }
 }
 
@@ -250,6 +255,30 @@ fn save_preset_data(preset_index: usize, input: String, output: String) {
 }
 
 #[tauri::command]
+fn save_attached_files(preset_index: usize, files: Vec<String>) {
+    let mut settings = load_settings_inner();
+    if preset_index < settings.preset_attached_files.len() {
+        settings.preset_attached_files[preset_index] = files;
+        save_settings_inner(&settings);
+    }
+}
+
+#[tauri::command]
+fn load_attached_files(preset_index: usize) -> Vec<String> {
+    let settings = load_settings_inner();
+    if preset_index < settings.preset_attached_files.len() {
+        settings.preset_attached_files[preset_index].clone()
+    } else {
+        Vec::new()
+    }
+}
+
+#[tauri::command]
+fn read_file_content(path: String) -> Result<String, String> {
+    fs::read_to_string(&path).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 async fn process_text(payload: RequestPayload) -> Result<String, String> {
     let result = tauri::async_runtime::spawn_blocking(move || {
         let req_body = json!({
@@ -323,6 +352,7 @@ async fn process_text(payload: RequestPayload) -> Result<String, String> {
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_shell::init())
+        .plugin(tauri_plugin_dialog::init())
         .invoke_handler(tauri::generate_handler![
             load_settings,
             save_settings,
@@ -332,6 +362,9 @@ fn main() {
             switch_preset,
             load_preset_data,
             save_preset_data,
+            save_attached_files,
+            load_attached_files,
+            read_file_content,
             process_text
         ])
         .run(tauri::generate_context!())

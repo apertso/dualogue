@@ -1,6 +1,6 @@
 import React, { useState, useRef, useEffect, ReactNode } from "react";
 import { motion, AnimatePresence } from "framer-motion";
-import { Send, Copy, Settings, X } from "lucide-react";
+import { Send, Copy, Settings, X, Paperclip } from "lucide-react";
 import { invoke } from "../invoke";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -143,13 +143,21 @@ export function App() {
   const [copySourcePreset, setCopySourcePreset] = useState(0);
   const [copyTargetPreset, setCopyTargetPreset] = useState(0);
   const [showOverwriteModal, setShowOverwriteModal] = useState(false);
-  const [pendingCopy, setPendingCopy] = useState<{ source: number; target: number } | null>(null);
+  const [pendingCopy, setPendingCopy] = useState<{
+    source: number;
+    target: number;
+  } | null>(null);
+  const [isDragging, setIsDragging] = useState(false);
 
   // Presets system
   const [presets, setPresets] = useState<Preset[]>([]);
   const [currentPreset, setCurrentPreset] = useState(0);
   const [presetInputs, setPresetInputs] = useState<string[]>([]);
   const [presetOutputs, setPresetOutputs] = useState<string[]>([]);
+  const [attachedFiles, setAttachedFiles] = useState<string[]>([]);
+  const [webModeFiles, setWebModeFiles] = useState<Map<string, File>>(
+    new Map()
+  );
 
   // Current preset settings (for editing)
   const [currentPresetSettings, setCurrentPresetSettings] = useState<Preset>({
@@ -163,6 +171,7 @@ export function App() {
   });
 
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
   const saveTimerRef = useRef<number | null>(null);
 
   // Focus textarea on mount for blinking caret
@@ -190,6 +199,12 @@ export function App() {
           if (s.presets?.[s.current_preset]) {
             setCurrentPresetSettings(s.presets[s.current_preset]);
           }
+
+          // Load attached files for current preset
+          const files = (await invoke("load_attached_files", {
+            preset_index: s.current_preset || 0,
+          })) as string[];
+          setAttachedFiles(files || []);
         }
       } catch (e) {
         // no-op
@@ -217,6 +232,22 @@ export function App() {
     saveCurrentPresetData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [input, output, currentPreset]);
+
+  // Save attached files when they change
+  useEffect(() => {
+    if (saveTimerRef.current) window.clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = window.setTimeout(async () => {
+      try {
+        await invoke("save_attached_files", {
+          preset_index: currentPreset,
+          files: attachedFiles,
+        });
+      } catch (e) {
+        // no-op
+      }
+    }, 600);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [attachedFiles, currentPreset]);
 
   // Load current preset settings when preset changes (always keep settings in sync)
   useEffect(() => {
@@ -284,6 +315,12 @@ export function App() {
       output,
     });
 
+    // Save current attached files
+    await invoke("save_attached_files", {
+      preset_index: currentPreset,
+      files: attachedFiles,
+    });
+
     // Switch preset
     await invoke("switch_preset", { preset_index: presetIndex });
 
@@ -294,6 +331,15 @@ export function App() {
 
     setInput(data[0] || "");
     setOutput(data[1] || "");
+
+    // Load attached files for new preset
+    const files = (await invoke("load_attached_files", {
+      preset_index: presetIndex,
+    })) as string[];
+    setAttachedFiles(files || []);
+
+    // Очистить File объекты при смене пресета (веб-режим)
+    setWebModeFiles(new Map());
 
     // Load preset settings
     const preset = await invoke<Preset | null>("load_preset", {
@@ -362,15 +408,59 @@ export function App() {
   }, [settingsOpen, copyOpen, showOverwriteModal, switchToPreset]);
 
   const handleSend = async () => {
-    if (!input.trim()) return;
+    if (!input.trim() && attachedFiles.length === 0) return;
     setOutput("[sending...]");
     try {
+      // Read attached file contents
+      let fileContents = "";
+      if (attachedFiles.length > 0) {
+        if ("TAURI_INTERNALS__" in window) {
+          // Tauri режим: читаем файлы с диска
+          const fileReadPromises = attachedFiles.map(async (filePath) => {
+            try {
+              const content = (await invoke("read_file_content", {
+                path: filePath,
+              })) as string;
+              return `\n\n--- File: ${filePath} ---\n${content}`;
+            } catch (e) {
+              return `\n\n--- File: ${filePath} ---\n[Error reading file: ${e}]`;
+            }
+          });
+          const contents = await Promise.all(fileReadPromises);
+          fileContents = contents.join("");
+        } else {
+          // Веб режим: читаем File объекты
+          const fileReadPromises = attachedFiles.map(async (fileName) => {
+            const file = webModeFiles.get(fileName);
+            if (!file) {
+              return `\n\n--- File: ${fileName} ---\n[Error: File not found]`;
+            }
+            try {
+              const content = await new Promise<string>((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = (e) => resolve(e.target?.result as string);
+                reader.onerror = (e) => reject(e);
+                reader.readAsText(file);
+              });
+              return `\n\n--- File: ${fileName} ---\n${content}`;
+            } catch (e) {
+              return `\n\n--- File: ${fileName} ---\n[Error reading file: ${e}]`;
+            }
+          });
+          const contents = await Promise.all(fileReadPromises);
+          fileContents = contents.join("");
+        }
+      }
+
+      // Combine input with file contents
+      const combinedInput = input + fileContents;
+
       // Apply preprocessor to input
-      let processedInput = input;
+      let processedInput = combinedInput;
       if (currentPresetSettings.preprocessor) {
         processedInput = currentPresetSettings.preprocessor.replace(
           "{user_text}",
-          input
+          combinedInput
         );
       }
 
@@ -438,15 +528,13 @@ export function App() {
     const preset = presets[index];
     const hasSettings = !!(
       preset &&
-      (
-        preset.name ||
+      (preset.name ||
         preset.api_url ||
         preset.api_key ||
         preset.model ||
         preset.system_prompt ||
         preset.preprocessor ||
-        preset.postprocessor
-      )
+        preset.postprocessor)
     );
     const inputValue = presetInputs[index] || "";
     const outputValue = presetOutputs[index] || "";
@@ -481,10 +569,14 @@ export function App() {
   };
 
   const openCopyPanel = () => {
-    const emptyTarget = Array.from({ length: 10 }, (_, i) => i).find((i) => i !== currentPreset && isPresetEmpty(i));
+    const emptyTarget = Array.from({ length: 10 }, (_, i) => i).find(
+      (i) => i !== currentPreset && isPresetEmpty(i)
+    );
     const fallbackTarget = (currentPreset + 1) % 10;
     setCopySourcePreset(currentPreset);
-    setCopyTargetPreset(emptyTarget !== undefined ? emptyTarget : fallbackTarget);
+    setCopyTargetPreset(
+      emptyTarget !== undefined ? emptyTarget : fallbackTarget
+    );
     setCopyOpen(true);
   };
 
@@ -500,16 +592,15 @@ export function App() {
         invoke<Preset | null>("load_preset", { preset_index: source }),
         invoke<[string, string]>("load_preset_data", { preset_index: source }),
       ]);
-      const sourcePreset: Preset =
-        preset || {
-          name: "",
-          api_url: "",
-          api_key: "",
-          model: "",
-          system_prompt: "",
-          preprocessor: "",
-          postprocessor: "",
-        };
+      const sourcePreset: Preset = preset || {
+        name: "",
+        api_url: "",
+        api_key: "",
+        model: "",
+        system_prompt: "",
+        preprocessor: "",
+        postprocessor: "",
+      };
       const sourceInput = data?.[0] || "";
       const sourceOutput = data?.[1] || "";
       await invoke("save_preset", {
@@ -560,10 +651,252 @@ export function App() {
     setShowOverwriteModal(true);
   };
 
-  const pendingTargetLabel = pendingCopy ? getPresetDisplayText(pendingCopy.target) : "";
+  const pendingTargetLabel = pendingCopy
+    ? getPresetDisplayText(pendingCopy.target)
+    : "";
+
+  // Проверка, является ли файл не бинарным по расширению
+  const isNonBinaryFile = (filePath: string): boolean => {
+    const textExtensions = [
+      ".txt",
+      ".md",
+      ".js",
+      ".jsx",
+      ".ts",
+      ".tsx",
+      ".json",
+      ".html",
+      ".css",
+      ".scss",
+      ".py",
+      ".java",
+      ".c",
+      ".cpp",
+      ".h",
+      ".hpp",
+      ".rs",
+      ".go",
+      ".rb",
+      ".php",
+      ".xml",
+      ".yml",
+      ".yaml",
+      ".toml",
+      ".ini",
+      ".conf",
+      ".log",
+      ".csv",
+      ".sh",
+      ".bash",
+      ".ps1",
+      ".bat",
+      ".cmd",
+      ".sql",
+      ".r",
+      ".swift",
+      ".kt",
+      ".scala",
+      ".clj",
+      ".ex",
+      ".exs",
+      ".erl",
+      ".hrl",
+      ".fs",
+      ".fsx",
+      ".ml",
+      ".vim",
+      ".lua",
+      ".pl",
+      ".pm",
+      ".tcl",
+      ".awk",
+      ".sed",
+      ".diff",
+      ".patch",
+    ];
+    const lowerPath = filePath.toLowerCase();
+    return textExtensions.some((ext) => lowerPath.endsWith(ext));
+  };
+
+  // Открыть диалог выбора файлов
+  const handleOpenFilePicker = async () => {
+    try {
+      if ("TAURI_INTERNALS__" in window) {
+        const { open } = await import("@tauri-apps/plugin-dialog");
+        const selected = await open({
+          multiple: true,
+          title: "Select files to attach",
+        });
+
+        if (selected) {
+          const files = Array.isArray(selected) ? selected : [selected];
+          const validFiles = files.filter(isNonBinaryFile);
+
+          if (validFiles.length < files.length) {
+            console.warn(
+              `Skipped ${files.length - validFiles.length} binary file(s)`
+            );
+          }
+
+          setAttachedFiles((prev) => {
+            const combined = [...prev, ...validFiles];
+            return Array.from(new Set(combined));
+          });
+        }
+      } else {
+        // Веб-режим: используем скрытый input
+        fileInputRef.current?.click();
+      }
+    } catch (e) {
+      console.error("Error opening file picker:", e);
+    }
+  };
+
+  // Обработчик для веб-режима (input file)
+  const handleFileInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(e.target.files || []);
+    const validFiles = files.filter((file) => isNonBinaryFile(file.name));
+
+    if (validFiles.length < files.length) {
+      console.warn(
+        `Skipped ${files.length - validFiles.length} binary file(s)`
+      );
+    }
+
+    // В веб-режиме сохраняем File объекты
+    setWebModeFiles((prev) => {
+      const newMap = new Map(prev);
+      validFiles.forEach((file) => {
+        newMap.set(file.name, file);
+      });
+      return newMap;
+    });
+
+    setAttachedFiles((prev) => {
+      const combined = [...prev, ...validFiles.map((f) => f.name)];
+      return Array.from(new Set(combined));
+    });
+
+    // Сброс input для возможности выбрать тот же файл снова
+    if (e.target) {
+      e.target.value = "";
+    }
+  };
+
+  // Обработчики drag-and-drop
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    if (e.currentTarget === e.target) {
+      setIsDragging(false);
+    }
+  };
+
+  const handleDrop = async (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+
+    try {
+      const items = e.dataTransfer.items;
+      const fileNames: string[] = [];
+      const webFiles: File[] = [];
+
+      for (let i = 0; i < items.length; i++) {
+        const item = items[i];
+        if (item.kind === "file") {
+          const file = item.getAsFile();
+          if (file) {
+            if ("TAURI_INTERNALS__" in window) {
+              // Tauri режим: используем полный путь
+              const path = (file as any).path;
+              if (path && isNonBinaryFile(path)) {
+                fileNames.push(path);
+              }
+            } else {
+              // Веб режим: сохраняем File объект
+              if (isNonBinaryFile(file.name)) {
+                fileNames.push(file.name);
+                webFiles.push(file);
+              }
+            }
+          }
+        }
+      }
+
+      if (fileNames.length > 0) {
+        // В веб-режиме сохраняем File объекты
+        if (!("TAURI_INTERNALS__" in window)) {
+          setWebModeFiles((prev) => {
+            const newMap = new Map(prev);
+            webFiles.forEach((file) => {
+              newMap.set(file.name, file);
+            });
+            return newMap;
+          });
+        }
+
+        setAttachedFiles((prev) => {
+          const combined = [...prev, ...fileNames];
+          return Array.from(new Set(combined));
+        });
+      }
+    } catch (e) {
+      console.error("Error handling file drop:", e);
+    }
+  };
+
+  const removeAttachedFile = (filePath: string) => {
+    setAttachedFiles((prev) => prev.filter((f) => f !== filePath));
+    // Также удаляем из веб-режима File объектов
+    setWebModeFiles((prev) => {
+      const newMap = new Map(prev);
+      newMap.delete(filePath);
+      return newMap;
+    });
+  };
+
+  const getFileName = (filePath: string): string => {
+    return filePath.split(/[\\/]/).pop() || filePath;
+  };
 
   return (
-    <div className="h-screen w-screen bg-white text-gray-900 antialiased flex flex-col overflow-hidden">
+    <div
+      className="h-screen w-screen bg-white text-gray-900 antialiased flex flex-col overflow-hidden"
+      onDragOver={handleDragOver}
+      onDragLeave={handleDragLeave}
+      onDrop={handleDrop}
+    >
+      {/* Скрытый input для веб-режима */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        multiple
+        accept=".txt,.md,.js,.jsx,.ts,.tsx,.json,.html,.css,.scss,.py,.java,.c,.cpp,.h,.hpp,.rs,.go,.rb,.php,.xml,.yml,.yaml,.toml,.ini,.conf,.log,.csv,.sh,.bash,.ps1,.bat,.cmd,.sql,.r,.swift,.kt,.scala,.clj,.ex,.exs,.erl,.hrl,.fs,.fsx,.ml,.vim,.lua,.pl,.pm,.tcl,.awk,.sed,.diff,.patch"
+        onChange={handleFileInputChange}
+        className="hidden"
+      />
+
+      {/* Drag overlay */}
+      {isDragging && (
+        <div className="fixed inset-0 z-50 bg-blue-500/20 backdrop-blur-sm flex items-center justify-center pointer-events-none">
+          <div className="bg-white rounded-2xl shadow-2xl px-8 py-6 border-2 border-blue-500 border-dashed">
+            <div className="flex items-center gap-3 text-blue-600">
+              <Paperclip className="h-8 w-8" />
+              <span className="text-xl font-medium">
+                Drop files here to attach
+              </span>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Preset selector */}
       <div className="flex items-center justify-between px-4 py-2 border-b border-gray-200 bg-gray-50">
         <div className="flex items-center gap-1">
@@ -619,12 +952,49 @@ export function App() {
               onChange={(e) => setInput(e.target.value)}
               onKeyDown={onKeyDown}
               placeholder="Type here..."
-              className="absolute inset-0 h-full w-full resize-none p-5 pr-16 pb-20 text-base leading-6 bg-transparent text-gray-900 focus:outline-none caret-gray-700"
+              className="absolute inset-0 h-full w-full resize-none p-5 pr-16 pb-32 text-base leading-6 bg-transparent text-gray-900 focus:outline-none caret-gray-700"
             />
           </div>
 
+          {/* Attachment strip */}
+          {attachedFiles.length > 0 && (
+            <div className="absolute bottom-16 left-5 right-5 pointer-events-none">
+              <div className="pointer-events-auto bg-white/95 backdrop-blur-sm rounded-xl border border-gray-200 shadow-lg p-3 max-h-24 overflow-y-auto">
+                <div className="flex flex-wrap gap-2">
+                  {attachedFiles.map((filePath, index) => (
+                    <div
+                      key={index}
+                      className="inline-flex items-center gap-1.5 bg-blue-50 text-blue-700 rounded-lg px-2.5 py-1 text-xs border border-blue-200"
+                      title={filePath}
+                    >
+                      <Paperclip className="h-3 w-3" />
+                      <span className="max-w-[120px] truncate">
+                        {getFileName(filePath)}
+                      </span>
+                      <button
+                        onClick={() => removeAttachedFile(filePath)}
+                        className="hover:bg-blue-100 rounded p-0.5 transition-colors"
+                        aria-label="Remove file"
+                      >
+                        <X className="h-3 w-3" />
+                      </button>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+
           {/* Input panel controls - positioned within the left section */}
-          <div className="absolute bottom-4 left-5 pointer-events-none">
+          <div className="absolute bottom-4 left-5 flex items-center gap-2 pointer-events-none">
+            <button
+              onClick={handleOpenFilePicker}
+              className="pointer-events-auto inline-flex items-center gap-1.5 rounded-lg border border-gray-300 bg-white/95 backdrop-blur-sm px-3 py-1.5 text-xs hover:bg-gray-50 transition-colors"
+              aria-label="Attach file"
+            >
+              <Paperclip className="h-3.5 w-3.5" />
+              <span>Attach</span>
+            </button>
             <div className="inline-block bg-white/90 backdrop-blur-sm px-2 py-1 rounded-lg shadow-sm">
               <div className="text-xs text-gray-500 select-none">
                 Press Ctrl/⌘ + Enter
@@ -635,7 +1005,7 @@ export function App() {
           <div className="absolute bottom-4 right-5 pointer-events-none">
             <button
               onClick={handleSend}
-              disabled={!input.trim()}
+              disabled={!input.trim() && attachedFiles.length === 0}
               className="pointer-events-auto inline-flex items-center gap-2 rounded-2xl border border-gray-300 bg-white/95 backdrop-blur-sm px-4 py-2 shadow-lg hover:shadow-xl disabled:opacity-50 transition-all duration-200"
               aria-label="Send"
             >
@@ -705,14 +1075,20 @@ export function App() {
         </div>
 
         <div className="p-3 rounded-2xl bg-gray-50 border border-gray-200 shadow-sm">
-          <div className="text-sm font-medium mb-3 text-gray-700">Source preset</div>
+          <div className="text-sm font-medium mb-3 text-gray-700">
+            Source preset
+          </div>
           <div className="grid grid-cols-2 gap-2">
             {Array.from({ length: 10 }, (_, i) => {
               const isSelected = copySourcePreset === i;
               return (
                 <label
                   key={`copy-source-${i}`}
-                  className={`flex items-center justify-between rounded-xl border px-3 py-2 text-sm cursor-pointer transition-colors ${isSelected ? "border-blue-500 bg-blue-50" : "border-gray-300 hover:border-gray-400"}`}
+                  className={`flex items-center justify-between rounded-xl border px-3 py-2 text-sm cursor-pointer transition-colors ${
+                    isSelected
+                      ? "border-blue-500 bg-blue-50"
+                      : "border-gray-300 hover:border-gray-400"
+                  }`}
                 >
                   <input
                     type="radio"
@@ -722,9 +1098,13 @@ export function App() {
                     onChange={() => setCopySourcePreset(i)}
                     className="sr-only"
                   />
-                  <span className="text-gray-700">{getPresetDisplayText(i)}</span>
+                  <span className="text-gray-700">
+                    {getPresetDisplayText(i)}
+                  </span>
                   <span
-                    className={`h-2.5 w-2.5 rounded-full ${isSelected ? "bg-blue-500" : "border border-gray-400"}`}
+                    className={`h-2.5 w-2.5 rounded-full ${
+                      isSelected ? "bg-blue-500" : "border border-gray-400"
+                    }`}
                   />
                 </label>
               );
@@ -733,7 +1113,9 @@ export function App() {
         </div>
 
         <div className="p-3 rounded-2xl bg-gray-50 border border-gray-200 shadow-sm">
-          <div className="text-sm font-medium mb-3 text-gray-700">Target preset</div>
+          <div className="text-sm font-medium mb-3 text-gray-700">
+            Target preset
+          </div>
           <div className="grid grid-cols-2 gap-2">
             {Array.from({ length: 10 }, (_, i) => {
               const isSelected = copyTargetPreset === i;
@@ -741,7 +1123,11 @@ export function App() {
               return (
                 <label
                   key={`copy-target-${i}`}
-                  className={`flex items-center justify-between rounded-xl border px-3 py-2 text-sm cursor-pointer transition-colors ${isSelected ? "border-blue-500 bg-blue-50" : "border-gray-300 hover:border-gray-400"}`}
+                  className={`flex items-center justify-between rounded-xl border px-3 py-2 text-sm cursor-pointer transition-colors ${
+                    isSelected
+                      ? "border-blue-500 bg-blue-50"
+                      : "border-gray-300 hover:border-gray-400"
+                  }`}
                 >
                   <input
                     type="radio"
@@ -752,13 +1138,21 @@ export function App() {
                     className="sr-only"
                   />
                   <div className="flex flex-col">
-                    <span className="text-gray-700">{getPresetDisplayText(i)}</span>
-                    <span className={`text-xs ${hasData ? "text-red-500" : "text-gray-400"}`}>
+                    <span className="text-gray-700">
+                      {getPresetDisplayText(i)}
+                    </span>
+                    <span
+                      className={`text-xs ${
+                        hasData ? "text-red-500" : "text-gray-400"
+                      }`}
+                    >
                       {hasData ? "Existing data" : "Empty preset"}
                     </span>
                   </div>
                   <span
-                    className={`h-2.5 w-2.5 rounded-full ${isSelected ? "bg-blue-500" : "border border-gray-400"}`}
+                    className={`h-2.5 w-2.5 rounded-full ${
+                      isSelected ? "bg-blue-500" : "border border-gray-400"
+                    }`}
                   />
                 </label>
               );
@@ -779,7 +1173,9 @@ export function App() {
       <SlidePanel
         isOpen={settingsOpen}
         onClose={() => setSettingsOpen(false)}
-        title={`Preset ${currentPreset === 9 ? 0 : currentPreset + 1} - Settings`}
+        title={`Preset ${
+          currentPreset === 9 ? 0 : currentPreset + 1
+        } - Settings`}
         closeAriaLabel="Close settings"
       >
         {/* Settings content */}
@@ -917,12 +1313,9 @@ export function App() {
               });
               const s = (await invoke("load_settings")) as Settings;
               setPresets(s.presets || []);
-              const data = await invoke<[string, string]>(
-                "load_preset_data",
-                {
-                  preset_index: currentPreset,
-                }
-              );
+              const data = await invoke<[string, string]>("load_preset_data", {
+                preset_index: currentPreset,
+              });
               setInput(data[0] || "");
               setOutput(data[1] || "");
             }}
@@ -939,7 +1332,8 @@ export function App() {
         description={
           <>
             <p>
-              Preset {pendingTargetLabel} already has data. Copying will overwrite existing preset data.
+              Preset {pendingTargetLabel} already has data. Copying will
+              overwrite existing preset data.
             </p>
             <p className="mt-2">Are you sure you want to continue?</p>
           </>
